@@ -1,0 +1,190 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reg Panel</title>
+<style>
+*{box-sizing:border-box}
+body{background:#0d1117;color:#c9d1d9;font-family:system-ui,sans-serif;margin:0;padding:14px}
+h1{font-size:17px;margin:0 0 12px}
+.card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:13px;margin-bottom:12px}
+label{font-size:12px;color:#8b949e;display:block;margin:8px 0 4px}
+select,input{width:100%;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:9px;font-size:14px}
+button{background:#238636;color:#fff;border:0;border-radius:6px;padding:11px;font-size:14px;width:100%;margin-top:10px;cursor:pointer}
+button.gray{background:#30363d}
+button.red{background:#da3633}
+table{width:100%;border-collapse:collapse;font-size:11px}
+td,th{border-bottom:1px solid #21262d;padding:5px;text-align:left;word-break:break-all}
+.ok{color:#3fb950}.bad{color:#f85149}.warn{color:#d29922}
+a{color:#58a6ff;font-size:12px}
+.row{display:flex;gap:8px}.row>*{flex:1}
+</style>
+</head>
+<body>
+<div id="login">
+<h1>Login</h1>
+<div class="card">
+<label>Naam</label><input id="un">
+<label>Password</label><input id="pw" type="password">
+<button onclick="doAuth('login')">Login</button>
+<button class="gray" onclick="doAuth('register')">Signup</button>
+<div id="lerr" style="color:#f85149;font-size:12px;margin-top:8px"></div>
+</div>
+</div>
+
+<div id="app" hidden>
+<h1>Register Panel</h1>
+<div class="card" style="font-size:12px">
+Logged in: <b id="who"></b> · quota <span id="quota"></span> ·
+<a href="#" onclick="logout();return false">logout</a>
+</div>
+<div class="card">
+<label>Platform</label>
+<select id="pf"><option value="dmplay">DmPlay</option></select>
+<label>Invite code</label><input id="inv">
+<label>IP mode</label>
+<select id="mode">
+<option value="same">Same IP (sticky session)</option>
+<option value="diff">Different IP (per registration)</option>
+</select>
+<label>Count</label><input id="cnt" type="number" value="3" min="1" max="500">
+<button onclick="startJob()">Register</button>
+<div id="jmsg" style="font-size:12px;margin-top:8px"></div>
+</div>
+<div class="card">
+<div style="font-size:12px;margin-bottom:6px">Jobs</div>
+<div id="jobs"></div>
+</div>
+<div class="card" id="detailCard" hidden>
+<div id="dhead" style="font-size:12px;margin-bottom:6px"></div>
+<div class="row" style="margin-bottom:6px">
+<button class="red" onclick="stopJob()">Stop job</button>
+</div>
+<table>
+<thead><tr><th>#</th><th>number</th><th>ip</th><th>status</th></tr></thead>
+<tbody id="drows"></tbody>
+</table>
+</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let TOK = localStorage.getItem('tok') || '';
+let CUR = null;
+let T = null;
+
+const api = (p, o = {}) => fetch('/api' + p, {
+  ...o,
+  headers: {
+    'content-type': 'application/json',
+    'authorization': 'Bearer ' + TOK,
+    ...(o.headers || {})
+  }
+});
+
+async function doAuth(kind) {
+  const r = await fetch('/api/auth/' + kind, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: $('un').value, pwd: $('pw').value })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    $('lerr').textContent = j.detail || 'error';
+    return;
+  }
+  if (kind === 'register') {
+    await doAuth('login');
+    return;
+  }
+  TOK = j.token;
+  localStorage.setItem('tok', TOK);
+  boot();
+}
+
+function logout() {
+  localStorage.removeItem('tok');
+  location.reload();
+}
+
+async function boot() {
+  const r = await api('/me');
+  if (!r.ok) {
+    $('login').hidden = false;
+    $('app').hidden = true;
+    return;
+  }
+  const j = await r.json();
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('who').textContent = j.name;
+  $('quota').textContent = (j.quota - j.used) + ' left';
+  loadJobs();
+}
+
+async function startJob() {
+  const r = await api('/jobs', {
+    method: 'POST',
+    body: JSON.stringify({
+      platform: $('pf').value,
+      invite: $('inv').value.trim(),
+      mode: $('mode').value,
+      count: +$('cnt').value
+    })
+  });
+  const j = await r.json().catch(() => ({}));
+  $('jmsg').textContent = r.ok ? ('job ' + j.job + ' started') : (j.detail || 'error');
+  if (r.ok) {
+    loadJobs();
+    openJob(j.job);
+  }
+}
+
+async function loadJobs() {
+  const r = await api('/jobs');
+  if (!r.ok) return;
+  const list = await r.json();
+  $('jobs').innerHTML = list.map(j =>
+    '<div style="font-size:11px;padding:4px 0;border-bottom:1px solid #21262d">' +
+    j.id + ' · ' + j.mode + ' · ' + j.ok + '/' + j.total + ' · ' +
+    j.status + ' · <a href="#" onclick="openJob(\'' + j.id + '\');return false">open</a>' +
+    ' · <a href="/api/jobs/' + j.id + '/csv">csv</a></div>'
+  ).join('');
+}
+
+async function openJob(id) {
+  CUR = id;
+  $('detailCard').hidden = false;
+  clearInterval(T);
+  const tick = async () => {
+    const r = await api('/jobs/' + id);
+    if (!r.ok) return;
+    const j = await r.json();
+    $('dhead').textContent = 'status ' + j.status + ' · ok ' + j.ok +
+      ' · fail ' + j.fail + ' · total ' + j.total;
+    $('drows').innerHTML = j.rows.map(x =>
+      '<tr><td>' + x.id + '</td><td>' + x.number + '</td><td>' + x.proxy +
+      '</td><td class="' + (x.status === 'ok' ? 'ok' : x.status === 'taken' ? 'warn' : 'bad') +
+      '">' + x.status + '</td></tr>'
+    ).join('');
+    if (j.status !== 'running' && j.status !== 'queued') {
+      clearInterval(T);
+      loadJobs();
+    }
+  };
+  tick();
+  T = setInterval(tick, 1500);
+}
+
+async function stopJob() {
+  if (!CUR) return;
+  const r = await api('/jobs/' + CUR + '/stop', { method: 'POST' });
+  if (r.ok) $('jmsg').textContent = 'stop requested';
+}
+
+if (TOK) boot();
+else $('login').hidden = false;
+</script>
+</body>
+</html>
